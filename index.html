@@ -472,15 +472,24 @@ function answers(it){ return it.replace(/\(.*?\)/g,'').split(/\s[\/–-]\s|\s\/|
 function lev(a,b){ const m=a.length,n=b.length; if(Math.abs(m-n)>2) return 9; let p=[...Array(n+1).keys()];
   for(let i=1;i<=m;i++){ const q=[i]; for(let j=1;j<=n;j++) q[j]=Math.min(p[j]+1,q[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1)); p=q; } return p[n]; }
 function check(input, it){
-  const raw = input.trim().toLowerCase().replace(/[’`]/g,"'");
+  const raw = input.trim().toLowerCase().replace(/[’`‘ʼ]/g,"'").replace(/…/g,'...').replace(/\s+/g,' ');
   if(!raw) return {g:0,msg:''};
-  for(const ans of answers(it)){
+  const parts = answers(it), rparts = answers(raw);
+  if(rparts.length>1){
+    const res = rparts.map(r=>check1(r,parts));
+    if(res.every(x=>x.g>0) && new Set(res.map(x=>x.k)).size===res.length){ const w=res.find(x=>x.g<2); return w? {g:w.g,msg:w.msg} : {g:2,msg:'Точно!'}; }
+  }
+  const r=check1(raw, parts.length>1 ? [it.replace(/\(.*?\)/g,'').trim(), ...parts] : parts); return {g:r.g,msg:r.msg};
+}
+function check1(raw, list){
+  for(const [k,ans] of list.entries()){
     const A=ans.toLowerCase();
-    if(raw===A) return {g:2,msg:'Точно!'};
-    if(plain(raw)===plain(A)) return {g:2,msg:'Правильно, тільки зверни увагу на наголоси й апострофи.'};
-    if(plain(raw)===plain(A).replace(ARTS,'') && ARTS.test(A)) return {g:1,msg:'Майже! Не забувай артикль.'};
+    const X=x=>x.replace(/\s+/g,' ').replace(/\s*([\/.,!?])\s*/g,'$1');
+    if(raw===A || X(raw)===X(A)) return {g:2,msg:'Точно!',k};
+    if(plain(raw)===plain(A)) return {g:2,msg:'Правильно, тільки зверни увагу на наголоси й апострофи.',k};
+    if(plain(raw)===plain(A).replace(ARTS,'') && ARTS.test(A)) return {g:1,msg:'Майже! Не забувай артикль.',k};
     const lim = plain(A).length>8 ? 2 : 1;
-    if(lev(plain(raw),plain(A))<=lim) return {g:1,msg:'Майже, є маленька помилка в написанні.'};
+    if(lev(plain(raw),plain(A))<=lim) return {g:1,msg:'Майже, є маленька помилка в написанні.',k};
   }
   return {g:0,msg:''};
 }
