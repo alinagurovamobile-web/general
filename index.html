@@ -314,6 +314,12 @@ nav button[aria-current="page"]{color:var(--ink);border-top-color:var(--red)}
       <label for="o-rev">Максимум повторень на день</label>
       <select id="o-rev"><option>20</option><option>30</option><option>50</option><option>80</option><option value="9999">Без обмеження</option></select>
       <p>Якщо пропустиш кілька днів, зайве перенесеться на завтра, і день не перетвориться на марафон.</p>
+      <label for="o-hard">Складних слів щодня</label>
+      <select id="o-hard"><option value="0">Не додавати</option><option>3</option><option>5</option><option>8</option></select>
+      <p>Складні слова це ті, на яких ти помилилась двічі або більше. Вони з’являються як додаткові вправи після повторень і не збивають розклад.</p>
+      <label for="o-hold">Коли повторень багато</label>
+      <select id="o-hold"><option value="1">Менше нових слів</option><option value="0">Завжди повна норма</option></select>
+      <p>Якщо на сьогодні 20+ повторень, нових буде вдвічі менше, а якщо 40+, то нових не буде, поки не розбереш борг.</p>
       <label for="o-order">З яких уроків починати</label>
       <select id="o-order"><option value="new">Спершу свіжі уроки</option><option value="old">З найперших уроків</option></select>
       <p>Які вправи показувати, обирай кнопками над карткою на екрані «Сьогодні». Нові слова завжди спершу показуються карткою.</p>
@@ -361,12 +367,15 @@ const fmtDate = s => { const [y,m,d]=s.split('-'); return `${+d}.${m}.${y}`; };
 
 // ---------- state ----------
 // s: card states {id:[due,interval,ease*100,reps,lapses]}, log: {day:[new,rev]}, opt
-let S = {s:{}, log:{}, opt:{nw:5, rv:50, order:'new', dir:'it'}, v:1};
+let S = {s:{}, log:{}, opt:{nw:10, rv:50, order:'new', dir:'it', hard:5, hold:1}, v:1};
 let store = null, saveTimer = null, dbRef = null;
 const LS = 'quaderno-v1';
 function lsGet(){ try{ return JSON.parse(localStorage.getItem(LS)||'null'); }catch(e){ return null; } }
 function lsSet(){ try{ localStorage.setItem(LS, JSON.stringify(S)); }catch(e){} }
-function merge(x){ if(!x||!x.s) return; S.s=x.s; S.log=x.log||{}; S.opt=Object.assign(S.opt,x.opt||{}); }
+function merge(x){ if(!x||!x.s) return; S.s=x.s; S.log=x.log||{}; S.opt=Object.assign(S.opt,x.opt||{}); migrate(); }
+function migrate(){ const o=S.opt; if(!o.planV2){ o.planV2=1; if(o.nw>10) o.nw=10; if(o.hard==null) o.hard=5; if(o.hold==null) o.hold=1; } }
+const isHard = a => a && a[4]>=2;
+function hardToday(){ const d=today(), h=S.opt.hardDone; return h&&h[0]===d ? h[1] : 0; }
 function save(){
   lsSet(); pushState();
   if(!dbRef) return;
@@ -389,15 +398,23 @@ const esc = s => s.replace(/[&<>"]/g, ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"
 function days(n){ if(n===0) return 'зараз'; if(n===1) return '1 день'; if(n<5) return n+' дні'; if(n<30) return n+' дн.'; return Math.round(n/30)+' міс.'; }
 let queue = [], current = null, sessionExtra = 0, combo = 0, best = 0, sess = {ok:0, all:0}, sDone = 0;
 let ex = null; // current exercise state
+let holdNote = '';
 function buildQueue(){
   const d = today(), L = logToday();
   const due = CARDS.filter(c=>{ const a=st(c.id); return a && a[0] <= d; })
                    .sort((x,y)=> st(x.id)[0]-st(y.id)[0]);
   const revLeft = Math.max(0, S.opt.rv - L[1]);
-  const newLeft = Math.max(0, S.opt.nw + sessionExtra - L[0]);
+  let nw = S.opt.nw;
+  // Повторення важливіші за нові: якщо боргу багато, нових менше або нуль
+  if(S.opt.hold && !sessionExtra){ const back = due.length; if(back>=40) nw=0; else if(back>=20) nw=Math.ceil(nw/2); }
+  holdNote = nw<S.opt.nw && !sessionExtra ? (nw ? 'Сьогодні багато повторень, тому нових слів лише '+nw+'.' : 'Сьогодні багато повторень, тому нових слів не буде. Спершу розберемо борг.') : '';
+  const newLeft = Math.max(0, nw + sessionExtra - L[0]);
   const fresh = ordered().filter(c=>!st(c.id)).slice(0,newLeft);
   const rev = due.slice(0,revLeft);
-  queue = rev.map(c=>({c,n:false})).concat(fresh.map(c=>({c,n:true,intro:true})));
+  const inRev = new Set(rev.map(c=>c.id));
+  const hardN = Math.max(0, (S.opt.hard||0) - hardToday());
+  const hard = shuffle(CARDS.filter(c=>isHard(st(c.id)) && !inRev.has(c.id))).slice(0,hardN);
+  queue = rev.map(c=>({c,n:false})).concat(hard.map(c=>({c,n:false,practice:true,hard:true})), fresh.map(c=>({c,n:true,intro:true})));
   counts();
 }
 function counts(){
@@ -419,7 +436,7 @@ function counts(){
   $('rnum').textContent = pc+'%'; $('rsub').textContent = A ? `${D} з ${A}` : 'вільно';
   const mins = Math.max(1, Math.round(queue.length*12/60));
   $('planTitle').textContent = !queue.length ? 'Все виконано ✓' : !D ? 'Почнімо!' : pc>=70 ? 'Майже фініш' : 'Продовжуємо';
-  $('eta').innerHTML = queue.length ? `Залишилось ≈ <b>${mins} хв</b> · ${queue.length} ${plural(queue.length,'вправа','вправи','вправ')}` : 'На сьогодні все';
+  $('eta').innerHTML = (queue.length ? `Залишилось ≈ <b>${mins} хв</b> · ${queue.length} ${plural(queue.length,'вправа','вправи','вправ')}` : 'На сьогодні все') + (holdNote && queue.length ? `<br><small>${holdNote}</small>` : '');
   $('plan').hidden = !queue.length && !current;
   renderWeek();
   $('combo').textContent = combo>=3 ? `🔥 ${combo} поспіль` : '';
@@ -436,6 +453,7 @@ function grade(g){
   sDone++;
   if(queue[0] && queue[0].practice){
     const it=queue.shift(); sess.all++;
+    if(it.hard && !it.hardSeen){ it.hardSeen=1; const d=today(); S.opt.hardDone=[d,hardToday()+1]; save(); }
     if(g>0){ sess.ok++; combo++; best=Math.max(best,combo); } else { combo=0; queue.splice(Math.min(queue.length,3),0,it); }
     next(); return;
   }
@@ -579,7 +597,7 @@ function render(){
   if(!current){ renderDone(el); return; }
   $('howto').hidden = true;
   const c=current.c, a=st(c.id), topic=TOPICS[c.t];
-  const tag = current.practice?'крок 2 · закріплення':current.intro?'крок 2 · нове слово':(current.again?(current.n?'крок 2 · ще раз':'крок 1 · ще раз'):'крок 1 · повторення');
+  const tag = current.hard?'складне слово 💪':current.practice?'крок 2 · закріплення':current.intro?'крок 2 · нове слово':(current.again?(current.n?'крок 2 · ще раз':'крок 1 · ще раз'):'крок 1 · повторення');
   let body='', actions='';
   if(ex.type==='card'||ex.type==='rcard'){
     const rv = ex.type==='rcard';
@@ -683,6 +701,7 @@ function submitType(){
   ex.val=$('ti').value; ex.res=check(ex.val, current.c.it); ex.done=true; render(); say(current.c.it);
 }
 function renderDone(el){
+  const hardCnt = CARDS.filter(c=>isHard(st(c.id))).length;
   const L=logToday(), more = CARDS.some(c=>!st(c.id)), did=L[0]+L[1];
   const acc = sess.all ? Math.round(sess.ok/sess.all*100) : null;
   const pairsOk = CARDS.filter(c=>st(c.id)).length>=5;
@@ -701,10 +720,11 @@ function renderDone(el){
     <div class="prog"><div style="display:flex;justify-content:space-between;gap:8px"><span>Вивчено <b>${lr}</b> з ${tot} слів</span><span style="color:var(--muted)">вчу ще ${ip}</span></div>
       <div class="meter"><i style="width:${lr/tot*100}%;background:var(--good)"></i><i style="width:${ip/tot*100}%;background:var(--hard)"></i></div></div>
     <div class="acts">${more?'<button class="reveal" id="plus" type="button">Ще 5 нових слів</button>':''}
-      ${pairsOk?'<button class="btn2" id="drill" type="button">Потренуватися: 10 слів</button><button class="btn2" id="pairs" type="button">Гра «Пари» на 1 хвилину</button>':''}</div>
+      ${hardCnt>=3?`<button class="btn2" id="hardDrill" type="button">Складні слова: ${Math.min(10,hardCnt)}</button>`:''}${pairsOk?'<button class="btn2" id="drill" type="button">Потренуватися: 10 слів</button><button class="btn2" id="pairs" type="button">Гра «Пари» на 1 хвилину</button>':''}</div>
     ${pairsOk?'<p class="note">Тренування і «Пари» не змінюють розклад повторень.</p>':''}</div>`;
   if(more) $('plus').onclick=()=>{ sessionExtra+=5; buildQueue(); next(); };
   if(pairsOk) $('pairs').onclick=startPairs;
+  if(hardCnt>=3) $('hardDrill').onclick=()=>{ sDone=0; queue=shuffle(CARDS.filter(c=>isHard(st(c.id)))).slice(0,10).map(c=>({c,n:false,practice:true})); next(); };
   if(pairsOk) $('drill').onclick=()=>{ const pool=CARDS.filter(c=>st(c.id)).sort((x,y)=>st(x.id)[1]-st(y.id)[1]); sDone=0; queue=shuffle(pool.slice(0,30)).slice(0,10).map(c=>({c,n:false,practice:true})); next(); };
   $('howto').hidden=true;
 }
@@ -851,11 +871,13 @@ function show(v){
 }
 // settings
 function bindOpts(){
-  $('o-new').value=S.opt.nw; $('o-rev').value=S.opt.rv; $('o-order').value=S.opt.order;
+  $('o-new').value=S.opt.nw; $('o-hard').value=S.opt.hard||0; $('o-hold').value=S.opt.hold?1:0; $('o-rev').value=S.opt.rv; $('o-order').value=S.opt.order;
 }
 $('o-new').onchange=e=>{S.opt.nw=+e.target.value; save();};
 $('o-rev').onchange=e=>{S.opt.rv=+e.target.value; save();};
 $('o-order').onchange=e=>{S.opt.order=e.target.value; save();};
+$('o-hard').onchange=e=>{S.opt.hard=+e.target.value; save();};
+$('o-hold').onchange=e=>{S.opt.hold=+e.target.value; save();};
 
 $('reset').onclick=()=>{ $('resetConfirm').hidden=false; };
 $('resetYes').onclick=()=>{ S.s={}; S.log={}; save(); $('resetConfirm').hidden=true; show('learn'); };
